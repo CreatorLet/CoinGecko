@@ -959,9 +959,18 @@ def deepseek_review(
     target, findings, sources, risk_signals=None, max_chars=60000,
     max_output_tokens=6000, continuation_limit=2, max_cost_usd=None,
 ):
-    key = os.getenv("DEEPSEEK_API_KEY")
-    if not key:
-        raise RuntimeError("DEEPSEEK_API_KEY is not set")
+    backend = (os.getenv("HUNTER_LLM_BACKEND") or "deepseek").strip().lower()
+    if backend not in ("deepseek", "local"):
+        raise ValueError("HUNTER_LLM_BACKEND must be 'deepseek' or 'local'")
+    if backend == "deepseek":
+        key = os.getenv("DEEPSEEK_API_KEY")
+        if not key:
+            raise RuntimeError("DEEPSEEK_API_KEY is not set")
+    else:
+        key = None
+        max_chars = min(int(max_chars), int(os.getenv("HUNTER_LOCAL_MAX_SOURCE_CHARS", "22000")))
+        max_output_tokens = min(int(max_output_tokens), 3500)
+        continuation_limit = min(int(continuation_limit), 1)
     files = []
     remaining = max_chars
     source_truncated = False
@@ -978,14 +987,6 @@ def deepseek_review(
     important_findings = [
         f for f in findings if f.get("impact") in ("High", "Medium", "Low")
     ][:40]
-    backend = (os.getenv("HUNTER_LLM_BACKEND") or "deepseek").strip().lower()
-    if backend not in ("deepseek", "local"):
-        raise ValueError("HUNTER_LLM_BACKEND must be 'deepseek' or 'local'")
-    if backend == "local":
-        max_chars = min(int(max_chars), int(os.getenv("HUNTER_LOCAL_MAX_SOURCE_CHARS", "22000")))
-        max_output_tokens = min(int(max_output_tokens), 3500)
-        continuation_limit = min(int(continuation_limit), 1)
-
     messages = [
         {"role": "system", "content": (
             "You are a defensive smart-contract auditor. The user's priority is unprivileged "
