@@ -21,6 +21,21 @@ For a candidate below $500, a public function reaching a low-level or nonstandar
 
 DeepSeek operates Hunter through five allowlisted commands: discover, screen the next candidate, deep-review the current candidate, skip it, and finish. It cannot run arbitrary shell commands. Only one Hunter action is accepted per priced agent decision, so a single response cannot batch many free screens. Each review is saved to the report; a separate checkpoint tracks processed addresses, token spend and review usage. If the process stops while a candidate awaits a decision, the next run re-screens that address.
 
+
+### Run the local 7B model in Colab
+
+A local backend is available for Hunter, so autopilot does not need a DeepSeek API key when `--llm-backend local` is selected. The initial model is [bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF](https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF), using `Q4_K_M` (about 4.68 GB, Apache-2.0). The model is loaded through `llama-cpp-python`; optional dependencies are listed in `requirements-local.txt`.
+
+Open [`colab_hunter_local_7b.ipynb`](https://github.com/CreatorLet/CoinGecko/blob/main/colab_hunter_local_7b.ipynb) in Google Colab. It mounts Drive, installs a CUDA-enabled llama.cpp wheel when a GPU is available, downloads the model into Drive, copies it to the runtime for inference, and runs a first pass capped at 25 statically screened contracts.
+
+Command-line equivalent:
+
+```bash
+python hunter.py autopilot --network bsc --llm-backend local --max-screened 25 --out hunter-autopilot-local.json --checkpoint hunter-autopilot-local.checkpoint.json
+```
+
+The local model performs candidate triage and full source review; Hunter itself controls discovery, static screening, the $500-or-intermediary gate, public/unprivileged requirements and the checkpoint. Local inference has no DeepSeek dollar charge, so use `--max-screened`, `--max-screened-per-day`, or `--max-agent-steps` as practical workload limits. In local mode the DeepSeek USD budgets are ignored. Increase the screening cap only after inspecting speed and quality. The model is not guaranteed to match DeepSeek's reasoning; treat its findings as hypotheses and independently validate each one. The separate `frontier.py scan-github --ai` workflow still uses DeepSeek.
+
 ### Independent DeepSeek cost budgets
 
 Autopilot now has two independent daily USD budgets, both calculated from the actual token usage returned by each Chat Completions response:
