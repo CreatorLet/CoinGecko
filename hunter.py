@@ -978,6 +978,14 @@ def deepseek_review(
     important_findings = [
         f for f in findings if f.get("impact") in ("High", "Medium", "Low")
     ][:40]
+    backend = (os.getenv("HUNTER_LLM_BACKEND") or "deepseek").strip().lower()
+    if backend not in ("deepseek", "local"):
+        raise ValueError("HUNTER_LLM_BACKEND must be 'deepseek' or 'local'")
+    if backend == "local":
+        max_chars = min(int(max_chars), int(os.getenv("HUNTER_LOCAL_MAX_SOURCE_CHARS", "22000")))
+        max_output_tokens = min(int(max_output_tokens), 3500)
+        continuation_limit = min(int(continuation_limit), 1)
+
     messages = [
         {"role": "system", "content": (
             "You are a defensive smart-contract auditor. The user's priority is unprivileged "
@@ -1009,6 +1017,75 @@ def deepseek_review(
             },
         })},
     ]
+    if backend == "local":
+        from local_model import DEFAULT_REPO, chat_completion
+        model = os.getenv("HUNTER_LOCAL_MODEL_ID", DEFAULT_REPO)
+        max_tokens = max(800, min(int(max_output_tokens), 3500))
+        cache_key = {
+            "backend": "local", "model": model, "messages": messages,
+            "max_tokens": max_tokens, "continuation_limit": int(continuation_limit),
+            "cache_version": 1,
+        }
+        cache_hit, cached_result = cache_get("llm_reviews", cache_key, 30 * 86400)
+        if cache_hit and isinstance(cached_result, dict):
+            cached = dict(cached_result)
+            cached["cache_hit"] = True
+            cached["local_tokens_saved"] = int((cached.get("usage") or {}).get("total_tokens") or 0)
+            cached["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            return cached
+
+        sections, usage_rows = [], []
+        last_finish_reason = None
+        truncated = False
+        for continuation in range(max(0, int(continuation_limit)) + 1):
+            result = chat_completion(messages, max_tokens=max_tokens, temperature=0.1)
+            choice = result["choices"][0]
+            message = choice.get("message") or {}
+            content = message.get("content") or ""
+            last_finish_reason = choice.get("finish_reason")
+            if content:
+                sections.append(content)
+            if isinstance(result.get("usage"), dict):
+                usage_rows.append(result["usage"])
+            if last_finish_reason != "length":
+                break
+            truncated = True
+            if continuation >= continuation_limit:
+                break
+            messages.append({"role": "assistant", "content": content})
+            messages.append({"role": "user", "content": (
+                "Continue the audit from exactly where the previous answer stopped. Do not repeat. "
+                "Finish reviewing remaining source and provide the unprivileged-only verdict, evidence, "
+                "prerequisites and safe local validation tests."
+            )})
+        usage = {
+            "prompt_tokens": sum(int(row.get("prompt_tokens") or 0) for row in usage_rows),
+            "completion_tokens": sum(int(row.get("completion_tokens") or 0) for row in usage_rows),
+            "total_tokens": sum(int(row.get("total_tokens") or 0) for row in usage_rows),
+        }
+        output = {
+            "backend": "local", "model": model,
+            "assessment": "\\n\\n".join(sections),
+            "finish_reason": last_finish_reason,
+            "truncated": bool(truncated and last_finish_reason == "length"),
+            "source_truncated_by_hunter": source_truncated,
+            "completion_limit_per_turn": max_tokens,
+            "continuation_turns": max(0, len(sections) - 1),
+            "usage_by_turn": usage_rows, "usage": usage,
+            "cost_usd": 0.0, "cost_tracking_complete": True,
+            "api_requests": 0, "cache_hit": False,
+            "incomplete_warning": (
+                "Local model reached the configured generation/context limit."
+                if truncated and last_finish_reason == "length" else None
+            ),
+        }
+        if not output["truncated"] and output["assessment"]:
+            cache_set("llm_reviews", cache_key, output)
+        return output
+
+    key = os.getenv("DEEPSEEK_API_KEY")
+    if not key:
+        raise RuntimeError("DEEPSEEK_API_KEY is not set")
     model = (os.getenv("DEEPSEEK_MODEL") or "deepseek-flash").strip()
     max_tokens = max(2500, min(int(max_output_tokens), 12000))
     cache_key = {
