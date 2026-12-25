@@ -1,0 +1,2 @@
+huggingface_hub>=0.26,<2
+llama-cpp-python>=0.3.8,<0.4
