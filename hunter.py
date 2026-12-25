@@ -2318,6 +2318,11 @@ def _save_autopilot_state(state):
         "analysis_cost_tracking_incomplete": bool(state.get("analysis_cost_tracking_incomplete")),
         "deepseek_search_cost_events": state.get("search_cost_events", [])[-30:],
         "deepseek_analysis_cost_events": state.get("analysis_cost_events", [])[-30:],
+        "llm_backend": state.get("llm_backend", "deepseek"),
+        "local_triage_calls": state.get("local_triage_calls", 0),
+        "local_decision_calls": state.get("local_decision_calls", 0),
+        "local_prompt_tokens": state.get("local_prompt_tokens", 0),
+        "local_completion_tokens": state.get("local_completion_tokens", 0),
         "processed_addresses": sorted(address for _, address in state["processed_addresses"]),
         "pending_candidates": (state.get("candidates") or [])[state.get("next_index", 0):],
         "gecko_page_next": state.get("gecko_page_next", 1),
@@ -2583,13 +2588,17 @@ def _deep_review_autopilot_candidate(state):
             "limit_per_utc_day": state["review_limit"],
             "reviews_used_today": state["daily_review_count"],
         }
+    local_backend = state.get("llm_backend") == "local"
     analysis_budget = float(state.get("analysis_budget_usd") or 0.0)
     analysis_spent = float(state.get("analysis_cost_today_usd") or 0.0)
-    if analysis_budget > 0 and analysis_spent >= analysis_budget:
+    if not local_backend and analysis_budget > 0 and analysis_spent >= analysis_budget:
         return {"status": "analysis_cost_budget_reached", "spent_usd": round(analysis_spent, 8), "budget_usd": analysis_budget}
-    if state.get("analysis_cost_tracking_incomplete") and analysis_budget > 0:
+    if not local_backend and state.get("analysis_cost_tracking_incomplete") and analysis_budget > 0:
         return {"status": "analysis_cost_tracking_unavailable", "reason": "A previous response did not include usable token-usage counters; further full reviews are disabled to protect the budget."}
-    remaining_analysis_budget = max(0.0, analysis_budget - analysis_spent) if analysis_budget > 0 else None
+    remaining_analysis_budget = (
+        max(0.0, analysis_budget - analysis_spent)
+        if not local_backend and analysis_budget > 0 else None
+    )
     source_bundle = current.get("_agent_source_files") or []
     if not source_bundle:
         return {"status": "blocked", "reason": "Verified source bundle is unavailable."}
@@ -2621,7 +2630,9 @@ def _deep_review_autopilot_candidate(state):
         signals = (current.get("source_risk_signals") or []) + (current.get("goplus_risk_signals") or [])
         assessment = deepseek_review(
             target, findings, file_paths, risk_signals=signals,
-            max_chars=60000, max_output_tokens=8000, continuation_limit=2,
+            max_chars=22000 if local_backend else 60000,
+            max_output_tokens=3500 if local_backend else 8000,
+            continuation_limit=1 if local_backend else 2,
             max_cost_usd=remaining_analysis_budget,
         )
 
@@ -2641,9 +2652,9 @@ def _deep_review_autopilot_candidate(state):
         })
         state["analysis_cost_events"] = state["analysis_cost_events"][-30:]
     state["daily_review_count"] += 1
-    current["deepseek"] = assessment
+    current["local_model" if local_backend else "deepseek"] = assessment
     current["status"] = "reviewed"
-    current["autopilot_decision"] = "deepseek_reviewed"
+    current["autopilot_decision"] = "local_model_reviewed" if local_backend else "deepseek_reviewed"
     current["deepseek_review_index"] = state["review_count"]
     _save_autopilot_state(state)
     return {
@@ -2999,8 +3010,13 @@ def run_local_hunter_agent(state, max_steps=0):
 
 
 def run_autopilot(args):
-    if not (os.getenv("DEEPSEEK_API_KEY") or "").strip():
-        raise RuntimeError("DEEPSEEK_API_KEY is required for autopilot")
+    backend = getattr(args, "llm_backend", "deepseek")
+    os.environ["HUNTER_LLM_BACKEND"] = backend
+    if backend == "deepseek" and not (os.getenv("DEEPSEEK_API_KEY") or "").strip():
+        raise RuntimeError("DEEPSEEK_API_KEY is required for DeepSeek autopilot")
+    if backend == "local":
+        from local_model import load_model
+        load_model()
     out_path = Path(args.out)
     checkpoint_path = Path(args.checkpoint)
     try:
@@ -3017,7 +3033,7 @@ def run_autopilot(args):
         checkpoint = {}
 
     state = {
-        "network": args.network, "include_verified": args.include_verified,
+        "network": args.network, "llm_backend": backend, "include_verified": args.include_verified,
         "gecko_page_next": int(checkpoint.get("gecko_page_next") or 1),
         "gecko_pass_complete": bool(checkpoint.get("gecko_pass_complete")),
         "sourcify_after_match_id": checkpoint.get("sourcify_after_match_id"),
@@ -3038,6 +3054,10 @@ def run_autopilot(args):
         "analysis_cost_tracking_incomplete": bool(checkpoint.get("analysis_cost_tracking_incomplete")),
         "search_cost_events": list(checkpoint.get("deepseek_search_cost_events") or []),
         "analysis_cost_events": list(checkpoint.get("deepseek_analysis_cost_events") or []),
+        "local_triage_calls": int(checkpoint.get("local_triage_calls") or 0),
+        "local_decision_calls": int(checkpoint.get("local_decision_calls") or 0),
+        "local_prompt_tokens": int(checkpoint.get("local_prompt_tokens") or 0),
+        "local_completion_tokens": int(checkpoint.get("local_completion_tokens") or 0),
         "review_count": int(checkpoint.get("deepseek_reviews_used") or 0),
         "review_day_utc": str(checkpoint.get("review_day_utc") or time.strftime("%Y-%m-%d", time.gmtime())),
         "daily_review_count": (
@@ -3108,7 +3128,8 @@ def run_autopilot(args):
             and state["daily_screened_count"] >= args.max_screened_per_day
         )
         search_cost_cap_reached = (
-            state["search_budget_usd"] > 0
+            backend == "deepseek"
+            and state["search_budget_usd"] > 0
             and (
                 state["search_cost_today_usd"] >= state["search_budget_usd"]
                 or state.get("search_cost_tracking_incomplete")
@@ -3168,7 +3189,10 @@ def run_autopilot(args):
             f"[Hunter autopilot] Cycle {state['cycles_completed'] + 1}: "
             f"network={state['network']} minimum_exposure_usd={state['minimum_exposure_usd']:.0f}"
         )
-        run_deepseek_hunter_agent(state, max_steps=args.max_agent_steps)
+        if backend == "local":
+            run_local_hunter_agent(state, max_steps=args.max_agent_steps)
+        else:
+            run_deepseek_hunter_agent(state, max_steps=args.max_agent_steps)
         state["cycles_completed"] += 1
         _save_autopilot_state(state)
         print(
@@ -3206,6 +3230,8 @@ def main():
     s.add_argument("--min-exposure-usd", type=float, default=500, help="Required observable value unless an unprivileged intermediary exception is detected; cannot be below $500")
     s.add_argument("--limit", type=int, default=10)
     s.add_argument("--ai", action="store_true")
+    s.add_argument("--llm-backend", choices=("deepseek", "local"),
+                   default=os.getenv("HUNTER_LLM_BACKEND", "deepseek"))
     s.add_argument("--min-score", type=int, default=0)
     s.add_argument("--out", default="report.json")
 
@@ -3214,6 +3240,9 @@ def main():
         help="Let DeepSeek operate Hunter's allowlisted discovery/screen/review commands autonomously",
     )
     a.add_argument("--network", choices=sorted(CHAIN_IDS), default="bsc")
+    a.add_argument("--llm-backend", choices=("deepseek", "local"),
+                   default=os.getenv("HUNTER_LLM_BACKEND", "deepseek"),
+                   help="Use DeepSeek API or the local Colab GGUF model")
     a.add_argument("--max-candidates", type=int, default=0, help="Maximum combined candidate set per cycle; 0 means use all returned candidates")
     a.add_argument("--max-screened", type=int, default=0, help="Maximum contracts receiving static screening per cycle; 0 means unlimited")
     a.add_argument("--max-screened-per-day", type=int, default=0, help="Maximum contracts receiving static screening per UTC day; 0 means unlimited")
@@ -3265,6 +3294,7 @@ def main():
         parser.error("Liquidity/volume thresholds must be nonnegative")
     if args.min_exposure_usd < 500:
         parser.error("--min-exposure-usd cannot be below $500")
+    os.environ["HUNTER_LLM_BACKEND"] = args.llm_backend
     candidates = json.loads(Path(args.input).read_text(encoding="utf-8"))
     if not isinstance(candidates, list):
         parser.error("Input must be a JSON array of discovery records")
