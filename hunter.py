@@ -1065,7 +1065,7 @@ def deepseek_review(
         }
         output = {
             "backend": "local", "model": model,
-            "assessment": "\\n\\n".join(sections),
+            "assessment": "\n\n".join(sections),
             "finish_reason": last_finish_reason,
             "truncated": bool(truncated and last_finish_reason == "length"),
             "source_truncated_by_hunter": source_truncated,
