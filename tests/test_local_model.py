@@ -58,6 +58,18 @@ class LocalModelRuntimeTests(unittest.TestCase):
         self.assertEqual(state["records"][0]["status"], "skipped_empty_source")
         self.assertNotIn("_agent_source_files", state["records"][0])
 
+    def test_missing_model_is_downloaded_automatically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model_file = Path(directory) / "downloaded.gguf"
+            model_file.write_bytes(b"model" * 100)
+            fake = types.SimpleNamespace(Llama=unittest.mock.Mock(return_value="downloaded-model"))
+            with patch("local_model.model_path", return_value=model_file), \
+                 patch("local_model.download_model", return_value=model_file) as download, \
+                 patch.dict(sys.modules, {"llama_cpp": fake}):
+                self.assertEqual(local_model.load_model(), "downloaded-model")
+            download.assert_called_once_with()
+            fake.Llama.assert_called_once()
+
     def test_local_review_does_not_require_deepseek_api_key(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "Vault.sol"
