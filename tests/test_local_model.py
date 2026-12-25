@@ -30,6 +30,34 @@ class LocalModelRuntimeTests(unittest.TestCase):
             fake.Llama.assert_called_once()
             self.assertEqual(fake.Llama.call_args.kwargs["n_gpu_layers"], -1)
 
+    def test_empty_verified_source_is_not_sent_to_model(self):
+        candidate = {
+            "network": "bsc",
+            "address": "0x8888888888888888888888888888888888888888",
+            "target_kind": "verified_contract",
+        }
+        scan_result = {
+            "network": "bsc", "address": candidate["address"],
+            "status": "screened", "review_gate": {"eligible": True},
+            "_agent_source_files": [],
+        }
+        state = {
+            "network": "bsc", "current": None, "candidates": [candidate],
+            "next_index": 0, "processed_addresses": set(),
+            "max_screened": 0, "cycle_screened": 0,
+            "max_screened_per_day": 0, "daily_screened_count": 0,
+            "review_limit": 0, "daily_review_count": 0, "review_count": 0,
+            "minimum_exposure_usd": 500, "cycles_completed": 0,
+            "records": [], "gecko_pass_complete": True, "sourcify_pass_complete": True,
+        }
+        with patch("hunter.scan_target", return_value=scan_result), \
+             patch("hunter._save_autopilot_state"):
+            result = hunter._screen_next_autopilot_candidate(state)
+        self.assertEqual(result["status"], "candidate_batch_exhausted")
+        self.assertIsNone(state["current"])
+        self.assertEqual(state["records"][0]["status"], "skipped_empty_source")
+        self.assertNotIn("_agent_source_files", state["records"][0])
+
     def test_local_review_does_not_require_deepseek_api_key(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "Vault.sol"
