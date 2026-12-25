@@ -56,9 +56,21 @@ def load_model():
             return _MODEL
         path = model_path()
         if not path.is_file():
-            raise RuntimeError(
-                f"Local model file not found: {path}. Run local_model.download_model() first."
-            )
+            auto_download = os.getenv("HUNTER_LOCAL_AUTO_DOWNLOAD", "1").strip().lower()
+            if auto_download not in ("0", "false", "no", "off"):
+                print(f"[Hunter local] Model missing at {path}; downloading the configured GGUF from Hugging Face.")
+                try:
+                    path = download_model()
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Local model is missing at {path} and automatic download failed: {exc}. "
+                        "In Colab, mount Google Drive, install huggingface_hub, then run the model download cell."
+                    ) from exc
+            if not path.is_file():
+                raise RuntimeError(
+                    f"Local model file not found: {path}. Run local_model.download_model() first "
+                    "or set HUNTER_LOCAL_MODEL_PATH to an existing GGUF file."
+                )
         try:
             from llama_cpp import Llama
         except ImportError as exc:
