@@ -2554,6 +2554,23 @@ def _screen_next_autopilot_candidate(state):
             _save_autopilot_state(state)
             continue
 
+        source_bundle = result.get("_agent_source_files") or []
+        has_source = any(
+            isinstance(item, dict) and str(item.get("content") or "").strip()
+            for item in source_bundle
+        )
+        if not has_source:
+            result["status"] = "skipped_empty_source"
+            result["autopilot_decision"] = "auto_skipped"
+            result["autopilot_skip_reason"] = "No non-empty verified Solidity source was available; model review was not run."
+            result.pop("_agent_source_files", None)
+            auto_skips.append({
+                "address": address, "status": "skipped_empty_source",
+                "reason": result["autopilot_skip_reason"],
+            })
+            _save_autopilot_state(state)
+            continue
+
         state["current"] = result
         result["status"] = "awaiting_agent_decision"
         result["autopilot_decision"] = "awaiting_agent_decision"
@@ -3042,13 +3059,13 @@ def run_autopilot(args):
         "max_candidates": args.max_candidates, "max_screened": args.max_screened,
         "minimum_exposure_usd": args.min_exposure_usd,
         "review_limit": args.max_ai_reviews,
-        "search_budget_usd": args.max_deepseek_search_cost_usd,
-        "analysis_budget_usd": args.max_deepseek_analysis_cost_usd,
+        "search_budget_usd": args.max_deepseek_search_cost_usd if backend == "deepseek" else 0.0,
+        "analysis_budget_usd": args.max_deepseek_analysis_cost_usd if backend == "deepseek" else 0.0,
         "cost_day_utc": str(checkpoint.get("cost_day_utc") or time.strftime("%Y-%m-%d", time.gmtime())),
-        "search_cost_today_usd": float(checkpoint.get("deepseek_search_cost_today_usd") or 0.0),
-        "analysis_cost_today_usd": float(checkpoint.get("deepseek_analysis_cost_today_usd") or 0.0),
-        "search_cost_total_usd": float(checkpoint.get("deepseek_search_cost_total_usd") or 0.0),
-        "analysis_cost_total_usd": float(checkpoint.get("deepseek_analysis_cost_total_usd") or 0.0),
+        "search_cost_today_usd": float(checkpoint.get("deepseek_search_cost_today_usd") or 0.0) if backend == "deepseek" else 0.0,
+        "analysis_cost_today_usd": float(checkpoint.get("deepseek_analysis_cost_today_usd") or 0.0) if backend == "deepseek" else 0.0,
+        "search_cost_total_usd": float(checkpoint.get("deepseek_search_cost_total_usd") or 0.0) if backend == "deepseek" else 0.0,
+        "analysis_cost_total_usd": float(checkpoint.get("deepseek_analysis_cost_total_usd") or 0.0) if backend == "deepseek" else 0.0,
         "search_requests_today": int(checkpoint.get("deepseek_search_requests_today") or 0),
         "analysis_requests_today": int(checkpoint.get("deepseek_analysis_requests_today") or 0),
         "search_cost_tracking_incomplete": bool(checkpoint.get("search_cost_tracking_incomplete")),
@@ -3198,7 +3215,7 @@ def run_autopilot(args):
         _save_autopilot_state(state)
         print(
             f"[Hunter autopilot] Cycle complete: screened={state['cycle_screened']}, "
-            f"DeepSeek reviews total={state['review_count']} "
+            f"Full model reviews total={state['review_count']} "
             f"today={state['daily_review_count']}/{state['review_limit'] or 'unlimited'}, "
             f"search_cost_today={state['search_cost_today_usd']:.6f}/{state['search_budget_usd'] or 'unlimited'} USD, "
             f"analysis_cost_today={state['analysis_cost_today_usd']:.6f}/{state['analysis_budget_usd'] or 'unlimited'} USD, "
@@ -3281,7 +3298,7 @@ def main():
         state = run_autopilot(args)
         print(
             f"Autopilot finished: cycles={state['cycles_completed']}, "
-            f"screened_records={len(state['records'])}, deepseek_reviews={state['review_count']}, "
+            f"screened_records={len(state['records'])}, full_model_reviews={state['review_count']}, "
             f"search_cost_today_usd={state['search_cost_today_usd']:.6f}, "
             f"analysis_cost_today_usd={state['analysis_cost_today_usd']:.6f}"
         )
