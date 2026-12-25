@@ -5,3 +5,4 @@ discovery.json
 report.json
 .venv/
 .cache/
+hunter-autopilot*.json
