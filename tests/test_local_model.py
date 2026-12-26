@@ -61,10 +61,14 @@ class LocalModelRuntimeTests(unittest.TestCase):
     def test_missing_model_is_downloaded_automatically(self):
         with tempfile.TemporaryDirectory() as directory:
             model_file = Path(directory) / "downloaded.gguf"
-            model_file.write_bytes(b"model" * 100)
             fake = types.SimpleNamespace(Llama=unittest.mock.Mock(return_value="downloaded-model"))
+
+            def fake_download():
+                model_file.write_bytes(b"model" * 100)
+                return model_file
+
             with patch("local_model.model_path", return_value=model_file), \
-                 patch("local_model.download_model", return_value=model_file) as download, \
+                 patch("local_model.download_model", side_effect=fake_download) as download, \
                  patch.dict(sys.modules, {"llama_cpp": fake}):
                 self.assertEqual(local_model.load_model(), "downloaded-model")
             download.assert_called_once_with()
