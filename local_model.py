@@ -77,7 +77,7 @@ def load_model():
             raise RuntimeError(
                 "llama-cpp-python is required. In Colab, run the local-model setup cell first."
             ) from exc
-        n_ctx = int(os.getenv("HUNTER_LOCAL_CTX", "12288"))
+        n_ctx = int(os.getenv("HUNTER_LOCAL_CTX", "32768"))
         n_gpu_layers = int(os.getenv("HUNTER_LOCAL_GPU_LAYERS", "-1"))
         n_threads = int(os.getenv("HUNTER_LOCAL_THREADS", str(os.cpu_count() or 4)))
         n_batch = int(os.getenv("HUNTER_LOCAL_BATCH", "512"))
